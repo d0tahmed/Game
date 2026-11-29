@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(ew_host CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(SRC ../../app/src/main/cpp)
+add_executable(ew_host host_main.cpp ${SRC}/game.cpp ${SRC}/renderer.cpp ${SRC}/assembly.cpp ${SRC}/engine_spec.cpp ${SRC}/mesh.cpp ${SRC}/sim.cpp ${SRC}/synth.cpp)
+target_include_directories(ew_host PRIVATE ${SRC})
+target_compile_options(ew_host PRIVATE -O2 -Wall -Wno-unused-variable)
+target_link_libraries(ew_host EGL GLESv2 pthread)
