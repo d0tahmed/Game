@@ -89,6 +89,12 @@ class Profile(ctx: Context) {
     var builds = 0
     var repairs = 0
     var tutorialSeen = false
+    /** Admin mode: unlimited money, every kit and job unlocked, every tool owned. Real values are kept and restored when switched off. */
+    var admin = false
+        private set
+    private var backupMoney = 1500
+    private var backupRep = 0
+    private var backupTools = 0
     val engines = mutableListOf<BuiltEngine>()
     val jobs = mutableListOf<Job>()
     var session: Session? = null
@@ -111,6 +117,10 @@ class Profile(ctx: Context) {
             builds = o.optInt("builds", 0)
             repairs = o.optInt("repairs", 0)
             tutorialSeen = o.optBoolean("tutorialSeen", false)
+            backupMoney = o.optInt("backupMoney", money)
+            backupRep = o.optInt("backupRep", rep)
+            backupTools = o.optInt("backupTools", tools)
+            if (o.has("admin")) admin = o.getBoolean("admin") else if (ADMIN_DEFAULT) setAdmin(true)
             nextId = o.optInt("nextId", 1)
             engines.clear()
             o.optJSONArray("engines")?.let { a -> for (i in 0 until a.length()) engines.add(BuiltEngine.from(a.getJSONObject(i))) }
@@ -121,13 +131,17 @@ class Profile(ctx: Context) {
             }
         } catch (_: Exception) {
         }
+        if (!sp.contains("p") && ADMIN_DEFAULT) setAdmin(true)
+        applyAdmin()
     }
 
     fun save() {
+        applyAdmin()
         val o = JSONObject()
             .put("money", money).put("rep", rep).put("tools", tools).put("quality", quality)
             .put("volume", volume.toDouble()).put("imperial", imperial).put("autoFlip", autoFlip).put("music", music)
             .put("builds", builds).put("repairs", repairs).put("tutorialSeen", tutorialSeen).put("nextId", nextId)
+            .put("admin", admin).put("backupMoney", backupMoney).put("backupRep", backupRep).put("backupTools", backupTools)
         o.put("engines", JSONArray().apply { engines.forEach { put(it.toJson()) } })
         o.put("jobs", JSONArray().apply { jobs.forEach { put(it.toJson()) } })
         session?.let { s ->
@@ -140,10 +154,35 @@ class Profile(ctx: Context) {
 
     fun reset() {
         money = 1500; rep = 0; tools = 0; builds = 0; repairs = 0; tutorialSeen = false
+        backupMoney = 1500; backupRep = 0; backupTools = 0
         engines.clear(); jobs.clear(); session = null
         save()
     }
 
     fun newId(): String = "e${nextId++}"
     fun hasTool(bit: Int) = tools and bit != 0
+
+    fun setAdmin(on: Boolean) {
+        if (on == admin) return
+        if (on) { backupMoney = money; backupRep = rep; backupTools = tools }
+        else { money = backupMoney; rep = backupRep; tools = backupTools }
+        admin = on
+        applyAdmin()
+    }
+
+    /** Keeps the admin wallet topped up and everything unlocked. */
+    fun applyAdmin() {
+        if (!admin) return
+        money = ADMIN_MONEY
+        rep = maxOf(rep, 99)
+        tools = 63
+    }
+
+    companion object {
+        const val ADMIN_MONEY = 999_999_999
+        /** Admin mode is switched on for new installs of this build. Set to false before a public release. */
+        const val ADMIN_DEFAULT = true
+        /** Shows the Admin Mode switch in Settings. Set to false before a public release. */
+        const val ADMIN_AVAILABLE = true
+    }
 }

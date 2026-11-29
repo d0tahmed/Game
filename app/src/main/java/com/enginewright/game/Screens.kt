@@ -129,8 +129,9 @@ class GarageScreen(act: MainActivity, private var tab: Int = 0) : Screen(act) {
 
     private fun refresh() {
         val p = act.profile
-        wallet.text = fmtMoney(p.money)
-        rep.text = "★ ${p.rep}"
+        p.applyAdmin()
+        wallet.text = if (p.admin) "∞" else fmtMoney(p.money)
+        rep.text = if (p.admin) "★ ADMIN" else "★ ${p.rep}"
         tabViews.forEachIndexed { i, t ->
             val on = i == tab
             t.background = if (on) gradientRect(lighten(C.ACCENT, 0.1f), C.ACCENT, act.dpf(10)) else roundRect(0x12FFFFFF, act.dpf(10))
@@ -360,6 +361,14 @@ fun settingsDialog(act: MainActivity) {
                 p.imperial = !p.imperial; p.save(); close(); settingsDialog(act)
             }, lp(WRAP, act.dp(38)))
         }, lp(WRAP, WRAP).also { it.topMargin = act.dp(14) })
+        if (Profile.ADMIN_AVAILABLE) addView(act.hbox {
+            addView(toggle("ADMIN MODE", p.admin) {
+                p.setAdmin(!p.admin); p.save(); act.applySettings()
+                act.toast(if (p.admin) "Admin mode: unlimited money, everything unlocked" else "Admin mode off: your real progress is back", if (p.admin) C.GOOD else C.DIM)
+                close(); settingsDialog(act)
+            }, lp(WRAP, act.dp(38)).also { it.rightMargin = act.dp(8) })
+            addView(act.text(if (p.admin) "∞ money · all kits, jobs & tools" else "Unlimited money, all kits, jobs & tools", 11f, C.DIM))
+        }, lp(WRAP, WRAP).also { it.topMargin = act.dp(10) })
         addView(act.hbox {
             addView(act.button("HOW TO PLAY", Btn.GHOST, 11.5f) { close(); tutorialDialog(act) }, lp(WRAP, act.dp(38)).also { it.rightMargin = act.dp(8) })
             addView(act.button("RESET PROGRESS", Btn.DANGER, 11.5f) {
