@@ -38,7 +38,10 @@ void Synth::init(int sampleRate) {
     for (auto& v : voices) v.on = false;
     for (auto& p : pulses) p.on = false;
     const int cl[4] = {1116, 1188, 1277, 1356};
-    for (int k = 0; k < 4; ++k) combLen[k] = std::min(2300, (int)(cl[k] * sr / 44100.f));
+    for (int k = 0; k < 4; ++k) {
+        combLen[k] = std::min(2300, (int)(cl[k] * sr / 44100.f));
+        combLenR[k] = std::min(2390, (int)((cl[k] + 23) * sr / 44100.f));
+    }
     apLen[0] = std::min(690, (int)(556 * sr / 44100.f));
     apLen[1] = std::min(690, (int)(441 * sr / 44100.f));
     std::memset(combL, 0, sizeof combL);
@@ -59,7 +62,8 @@ void Synth::init(int sampleRate) {
         body1[b].bp((float)sr, 100, 2.5f);
         body2[b].bp((float)sr, 260, 3.f);
         muff[b].lp((float)sr, 1200, 0.7f);
-        dcb[b].hp((float)sr, 28, 0.7f);
+        dcb[b].hp((float)sr, 32, 0.7f);
+        combBp[b].bp((float)sr, 1300, 0.8f);
     }
 }
 
@@ -178,8 +182,8 @@ void Synth::startVoice(const Ev& e) {
             o.nAmp = 2.0f; o.nTau = 0.0012f; o.nf.hp(fs, 1200, 0.7f); o.dur = 0.6f;
             break;
         case SFX_UI:
-            setM({{1250, 0.014f, 0.35f, 0, 0}, {2500, 0.008f, 0.1f, 0, 0}});
-            o.nAmp = 0.15f; o.nTau = 0.001f; o.nf.bp(fs, 4000, 1.f); o.dur = 0.08f;
+            setM({{1760, 0.016f, 0.26f, 0, 0}, {3520, 0.007f, 0.06f, 0, 0}, {880, 0.02f, 0.08f, 0, 0}});
+            o.nAmp = 0.06f; o.nTau = 0.0008f; o.nf.bp(fs, 5000, 1.f); o.dur = 0.1f;
             break;
         case SFX_CASH:
             setM({{1318.5f, 0.55f, 0.32f, 0, 0}, {2637, 0.3f, 0.12f, 0, 0}, {1975.5f, 0.6f, 0.3f, 0.11f, 0}, {3951, 0.3f, 0.1f, 0.11f, 0}, {2637, 0.5f, 0.25f, 0.22f, 0}});
@@ -289,7 +293,7 @@ void Synth::renderEngine(float& outL, float& outR, float dt) {
     crankEnv += ((cranking ? 1.f : 0.f) - crankEnv) * 0.003f;
     float rpmN = rpmS / std::max(1000.f, c.redline);
     float dur = 40.f / std::max(60.f, rpmS);  // exhaust open time (s)
-    float tau = std::max(0.0007f, 0.15f * dur);
+    float tau = clampf(0.36f * dur, 0.0007f, 0.016f);
     float misfire = aMisfire.load(std::memory_order_relaxed);
     bool limiter = aLimiter.load(std::memory_order_relaxed);
     float knock = aKnock.load(std::memory_order_relaxed);
@@ -315,10 +319,10 @@ void Synth::renderEngine(float& outL, float& outR, float dt) {
                 float amp;
                 bool pop = false;
                 if (fired) {
-                    amp = (0.22f + 0.78f * loadS) * (0.88f + 0.24f * (noise() * 0.5f + 0.5f));
+                    amp = (0.25f + 0.75f * loadS) * (0.9f + 0.2f * (noise() * 0.5f + 0.5f)) * (1.f + cylVar[i]);
                     if (thrS < 0.04f && rpmS > 2300.f && (noise() * 0.5f + 0.5f) < 0.035f * c.bark) pop = true;
                 } else {
-                    amp = (running || cranking) ? 0.06f : 0.012f * std::min(1.f, rpmS / 600.f);
+                    amp = cranking ? 0.14f : running ? 0.06f : 0.012f * std::min(1.f, rpmS / 600.f);
                     if (running && limiter && (noise() * 0.5f + 0.5f) < 0.25f) pop = true;
                 }
                 if (rpmS > 30.f) firePulse(c.bank[i], amp * c.bark, tau, 0.35f + 0.35f * loadS, c.runnerDelay[i], pop);
@@ -331,57 +335,75 @@ void Synth::renderEngine(float& outL, float& outR, float dt) {
         }
         prevCyc[i] = cyc;
     }
-    // pulses
-    float bus[2] = {0, 0};
+    // pulses -> per-bank pressure + combustion-noise buses
+    float bus[2] = {0, 0}, nbus[2] = {0, 0};
     for (Pulse& p : pulses) {
         if (!p.on) continue;
         p.t += dt;
         if (p.t < 0) continue;
-        float v;
         if (p.pop) {
-            v = p.amp * 2.2f * std::exp(-p.t / 0.004f) * (noise() * 0.7f + 0.5f);
+            float v = p.amp * 2.0f * std::exp(-p.t / 0.0045f) * (noise() * 0.8f + 0.45f);
+            bus[p.bank & 1] += v;
             if (p.t > 0.05f) p.on = false;
-        } else {
-            float x = p.t / p.tau;
-            v = p.amp * x * std::exp(1.f - x);
-            if (x > 2.2f) v -= p.amp * 0.16f * std::exp(-(x - 2.2f) * 0.7f);
-            v += p.nAmp * p.amp * noise() * std::exp(-p.t / (p.tau * 1.4f));
-            if (x > 16.f) p.on = false;
+            continue;
         }
-        bus[p.bank & 1] += v;
+        float s = p.t / p.tau;
+        float v;
+        if (s < 0.3f) v = 0.5f - 0.5f * std::cos(PI * s / 0.3f);
+        else v = std::exp(-(s - 0.3f) / 0.6f);
+        float dip = (s - 1.7f);
+        v -= 0.2f * std::exp(-dip * dip / 0.25f);
+        bus[p.bank & 1] += v * p.amp;
+        nbus[p.bank & 1] += noise() * p.amp * p.nAmp * std::exp(-s * 0.9f);
+        if (s > 9.f) p.on = false;
     }
     float ex[2] = {0, 0};
     int nbk = c.banks > 1 ? 2 : 1;
     int D = std::max(32, std::min(2000, (int)(sr * 2.f * c.exhaustLen / 470.f)));
+    float norm = 2.f / std::sqrt((float)c.cyl * 0.6f + 2.5f);
     for (int b = 0; b < nbk; ++b) {
+        float x = (bus[b] + combBp[b].run(nbus[b]) * 0.55f) * norm;
+        float hdr = body1[b].run(x) * 0.55f;
         int ri = (pipeW[b] - D) & 2047;
         float yd = pipeBuf[b][ri];
-        pipeLp[b] += (yd - pipeLp[b]) * 0.42f;
-        float y = bus[b] - 0.55f * pipeLp[b];
+        pipeLp[b] += (yd - pipeLp[b]) * 0.35f;
+        float y = x + hdr - 0.32f * pipeLp[b];
         pipeBuf[b][pipeW[b]] = y;
         pipeW[b] = (pipeW[b] + 1) & 2047;
-        float o = y * 0.55f + body1[b].run(y) * 1.1f + body2[b].run(y) * 0.6f;
-        o = muff[b].run(o);
+        float o = muff[b].run(y);
+        o += body2[b].run(o) * 0.9f;
         ex[b] = dcb[b].run(o);
     }
+    float mono = nbk == 1 ? ex[0] : (ex[0] + ex[1]) * 0.5f;
+    // firing-order harmonic layer: body and V8/boxer burble
+    float fFire = rpmS / 60.f * c.cyl * 0.5f;
+    ordPh1 += TAU * fFire * dt; if (ordPh1 > TAU) ordPh1 -= TAU;
+    ordPh05 += PI * fFire * dt; if (ordPh05 > TAU) ordPh05 -= TAU;
+    ordPh2 += 2.f * TAU * fFire * dt; if (ordPh2 > TAU) ordPh2 -= TAU;
+    float ordAmp = ign * (0.035f + 0.1f * loadS) * std::min(1.f, rpmS / 450.f) * (1.f - 0.45f * rpmN);
+    float order = (std::sin(ordPh1) + 0.65f * c.rumble * std::sin(ordPh05 + 0.4f) + 0.3f * std::sin(ordPh2)) * ordAmp;
     float L, R;
-    if (nbk == 1) { L = R = ex[0]; }
-    else { L = ex[0] * 0.64f + ex[1] * 0.36f; R = ex[0] * 0.36f + ex[1] * 0.64f; }
-    // intake roar
-    float intake = intakeBp.run(noise()) * thrS * (0.2f + 0.8f * rpmN) * 0.5f * ign;
+    // stereo: banks left/right, plus a short Haas delay for width
+    stereoBuf[stereoW & 63] = mono;
+    float delayed = stereoBuf[(stereoW - 19) & 63];
+    stereoW++;
+    if (nbk == 1) { L = mono * 0.92f + delayed * 0.08f; R = delayed * 0.92f + mono * 0.08f; }
+    else { L = ex[0] * 0.66f + ex[1] * 0.34f; R = ex[0] * 0.34f + ex[1] * 0.66f; }
+    // intake roar pulses with the firing frequency
+    float ienv = 0.55f + 0.45f * std::sin(ordPh1);
+    float intake = intakeBp.run(noise()) * thrS * (0.15f + 0.85f * rpmN) * 0.32f * ign * ienv;
     // mechanical
     clickEnv *= std::exp(-dt / 0.0016f);
-    float mech = clickBp.run(noise()) * clickEnv * (c.ohv ? 0.12f : 0.05f) * std::min(1.f, rpmS / 700.f);
+    float mech = clickBp.run(noise()) * clickEnv * (c.ohv ? 0.09f : 0.035f) * std::min(1.f, rpmS / 700.f);
     whinePh += TAU * (rpmS / 60.f * 18.f) * dt;
     if (whinePh > TAU) whinePh -= TAU;
-    mech += std::sin(whinePh) * 0.006f * rpmN;
-    thumpEnv *= std::exp(-dt / 0.016f);
-    float fireHz = rpmS / 120.f * c.cyl;
-    thumpPh += TAU * clampf(fireHz * 1.5f, 45.f, 120.f) * dt;
+    mech += std::sin(whinePh) * 0.004f * rpmN;
+    thumpEnv *= std::exp(-dt / 0.02f);
+    thumpPh += TAU * clampf(fFire * 1.5f, 40.f, 110.f) * dt;
     if (thumpPh > TAU) thumpPh -= TAU;
-    float thump = std::sin(thumpPh) * thumpEnv * 0.12f * (1.f - 0.6f * rpmN);
+    float thump = std::sin(thumpPh) * thumpEnv * 0.1f * (1.f - 0.7f * rpmN);
     dieselEnv *= std::exp(-dt / 0.003f);
-    float diesel = dieselBp.run(noise()) * dieselEnv * 0.9f;
+    float diesel = dieselBp.run(noise()) * dieselEnv * 0.75f;
     knockEnv *= std::exp(-dt / 0.028f);
     knockPh += TAU * 410.f * dt;
     if (knockPh > TAU) knockPh -= TAU;
@@ -389,34 +411,33 @@ void Synth::renderEngine(float& outL, float& outR, float dt) {
     float rattle = aRattle.load(std::memory_order_relaxed);
     if (rattle > 0.01f && (noise() * 0.5f + 0.5f) < rattle * (rpmS / 60.f) * dt * 6.f) rattleEnv = 0.5f + 0.5f * rattle;
     rattleEnv *= std::exp(-dt / 0.0025f);
-    float ra = rattleBp.run(noise()) * rattleEnv * 0.5f;
+    float ra = rattleBp.run(noise()) * rattleEnv * 0.45f;
     leakEnv *= std::exp(-dt / 0.0018f);
-    float lk = leakBp.run(noise()) * leakEnv * 0.9f;
-    // turbo
+    float lk = leakBp.run(noise()) * leakEnv * 0.8f;
+    // turbo whistle & blow-off
     float bn = c.boostMax > 0.01f ? saturate(boostS / c.boostMax) : 0.f;
     float tb = 0;
     if (bn > 0.01f) {
         turboPh += TAU * (2400.f + 7200.f * bn) * dt;
         if (turboPh > TAU) turboPh -= TAU;
-        tb = std::sin(turboPh) * 0.03f * bn * bn + turboBp.run(noise()) * 0.035f * bn;
+        tb = std::sin(turboPh) * 0.022f * bn * bn + turboBp.run(noise()) * 0.03f * bn;
     }
     bovEnv *= std::exp(-dt / 0.35f);
     float bov = 0;
-    if (bovEnv > 0.002f) bov = bovBp.run(noise()) * bovEnv * 0.35f;
-    // starter
+    if (bovEnv > 0.002f) bov = bovBp.run(noise()) * bovEnv * 0.3f;
+    // starter motor: whine with gear harmonics
     float st = 0;
     if (crankEnv > 0.002f) {
-        starterPh += TAU * (150.f + rpmS * 0.55f) * dt;
+        float f = 140.f + rpmS * 0.5f;
+        starterPh += TAU * f * dt;
         if (starterPh > TAU) starterPh -= TAU;
         float saw = starterPh / PI - 1.f;
-        st = starterLp.run(saw * 0.22f + noise() * 0.05f) * crankEnv;
+        st = starterLp.run(saw * 0.17f + std::sin(starterPh * 2.f) * 0.05f + noise() * 0.035f) * crankEnv;
     }
-    float eng = (L + R) * 0.5f;
-    float extra = intake + mech + thump + diesel + kn + ra + lk + tb + bov + st;
-    float drive = 1.3f;
-    L = fastTanh((L * 0.9f + extra) * drive) * 0.62f;
-    R = fastTanh((R * 0.9f + extra) * drive) * 0.62f;
-    (void)eng;
+    float extra = intake + mech + thump + diesel + kn + ra + lk + tb + bov + st + order;
+    engGainS += (engineGain.load(std::memory_order_relaxed) - engGainS) * 0.0005f;
+    L = fastTanh((L + extra) * 1.15f) * 0.66f * engGainS;
+    R = fastTanh((R + extra) * 1.15f) * 0.66f * engGainS;
     outL += L;
     outR += R;
 }
@@ -428,11 +449,12 @@ void Synth::render(float* out, int frames) {
             cfg = cfgPending;
             cfgDirty.store(false);
             std::memset(pipeBuf, 0, sizeof pipeBuf);
-            float f1 = 470.f / (2.f * std::max(0.5f, cfg.exhaustLen));
             for (int b = 0; b < 2; ++b) {
-                body1[b].bp((float)sr, f1 * 1.0f, 2.5f);
-                body2[b].bp((float)sr, f1 * 2.6f, 3.f);
+                body1[b].bp((float)sr, 210.f + 60.f * cfg.bark, 0.9f);
+                body2[b].lp((float)sr, 150.f, 0.75f);
             }
+            uint32_t h = 2166136261u;
+            for (int i = 0; i < 16; ++i) { h = (h ^ (uint32_t)(i * 97 + cfg.cyl)) * 16777619u; cylVar[i] = ((h >> 8) & 1023) / 1023.f * 0.16f - 0.08f; }
             for (auto& p : pulses) p.on = false;
             lastMuffCut = 0;
         }
@@ -471,19 +493,20 @@ void Synth::render(float* out, int frames) {
             sL += s * (0.3f + 0.7f * pl);
             sR += s * (0.3f + 0.7f * (1.f - pl));
         }
-        // room reverb
-        float in = (sL + sR) * 0.22f + (eL + eR) * 0.05f;
+        float msend = 0;
+        float mus = renderMusic(dt, msend);
+        // room reverb (true stereo: different comb lengths per side)
+        float in = (sL + sR) * 0.22f + (eL + eR) * 0.04f + msend;
         float wl = 0, wr = 0;
         for (int k = 0; k < 4; ++k) {
-            int i = combIdx[k];
-            float yl = combL[k][i];
-            float ilR = (i + 23) % combLen[k];
-            float yr = combR[k][(int)ilR];
-            combLp[k] = yl * 0.62f + combLp[k] * 0.38f;
-            combLp[k + 4] = yr * 0.62f + combLp[k + 4] * 0.38f;
-            combL[k][i] = in + combLp[k] * 0.76f;
-            combR[k][(int)ilR] = in + combLp[k + 4] * 0.74f;
+            int i = combIdx[k], j = combIdxR[k];
+            float yl = combL[k][i], yr = combR[k][j];
+            combLp[k] = yl * 0.6f + combLp[k] * 0.4f;
+            combLp[k + 4] = yr * 0.6f + combLp[k + 4] * 0.4f;
+            combL[k][i] = in + combLp[k] * 0.78f;
+            combR[k][j] = in + combLp[k + 4] * 0.78f;
             combIdx[k] = (i + 1) % combLen[k];
+            combIdxR[k] = (j + 1) % combLenR[k];
             wl += yl;
             wr += yr;
         }
@@ -498,15 +521,76 @@ void Synth::render(float* out, int frames) {
             wr = orr;
         }
         brown = brown * 0.996f + noise() * 0.004f;
-        float amb = brown * 0.25f;
-        float L = (eL + sL * 0.8f + wl * 0.16f + amb) * m;
-        float R = (eR + sR * 0.8f + wr * 0.16f + amb) * m;
+        float amb = brown * 0.18f;
+        float L = (eL + sL * 0.85f + wl * 0.17f + amb + mus) * m;
+        float R = (eR + sR * 0.85f + wr * 0.17f + amb + mus) * m;
         float pk = std::max(std::fabs(L), std::fabs(R));
         if (pk * limEnv > 0.92f) limEnv = 0.92f / pk;
         else limEnv += (1.f - limEnv) * 0.00025f;
         out[f * 2] = L * limEnv;
         out[f * 2 + 1] = R * limEnv;
     }
+}
+
+// ---------------------------------------------------------------- ambient music
+static float g_sin[4096];
+static bool g_sinInit = false;
+static inline float tsin(float ph) {  // ph in cycles
+    ph -= std::floor(ph);
+    return g_sin[(int)(ph * 4096.f) & 4095];
+}
+static inline float midiHz(float n) { return 440.f * std::pow(2.f, (n - 69.f) / 12.f); }
+
+float Synth::renderMusic(float dt, float& send) {
+    if (!g_sinInit) { for (int i = 0; i < 4096; ++i) g_sin[i] = std::sin(TAU * i / 4096.f); g_sinInit = true; }
+    musicS += (musicTarget.load(std::memory_order_relaxed) - musicS) * 0.00004f;
+    send = 0;
+    if (musicS < 0.002f) return 0.f;
+    static const float chords[4][5] = {{45, 52, 55, 59, 60}, {41, 48, 52, 55, 57}, {36, 48, 55, 59, 64}, {43, 50, 57, 59, 62}};
+    const float len = 8.f;
+    musicT += dt;
+    int ci = (int)(musicT / len) % 4;
+    float ct = (float)std::fmod(musicT, (double)len) / len;
+    float swell = std::sin(PI * ct);
+    swell = 0.35f + 0.65f * swell * swell;
+    float pad = 0;
+    for (int n = 0; n < 5; ++n) {
+        float f = midiHz(chords[ci][n]);
+        for (int d = 0; d < 2; ++d) {
+            float fd = f * (d ? 1.0035f : 0.9965f);
+            float v = 0;
+            for (int h = 0; h < 4; ++h) {
+                float& ph = padPh[n][d][h];
+                ph += fd * (h + 1) * dt;
+                if (ph > 1.f) ph -= 1.f;
+                static const float ha[4] = {1.f, 0.42f, 0.18f, 0.08f};
+                v += tsin(ph) * ha[h];
+            }
+            pad += v;
+        }
+    }
+    pad *= 0.0065f * swell;
+    // soft sub on the chord root
+    subPh += midiHz(chords[ci][0] - 12) * dt;
+    if (subPh > 1.f) subPh -= 1.f;
+    float sub = tsin(subPh) * 0.022f * swell;
+    // sparse bell plucks on chord tones
+    nextPluck -= dt;
+    if (nextPluck <= 0) {
+        uint32_t r = rngs;
+        int tone = (int)((r >> 5) % 5);
+        float oct = ((r >> 9) & 1) ? 12.f : 24.f;
+        pluckF = midiHz(chords[ci][tone] + oct);
+        pluckEnv = 1.f;
+        pluckPh = 0;
+        nextPluck = 0.9f + ((r >> 12) & 255) / 255.f * 1.6f;
+    }
+    pluckEnv *= std::exp(-dt / 0.9f);
+    pluckPh += pluckF * dt;
+    float pl = (tsin(pluckPh) + 0.25f * tsin(pluckPh * 2.01f) + 0.08f * tsin(pluckPh * 3.98f)) * pluckEnv * 0.03f;
+    float out = (pad + sub + pl) * musicS;
+    send = (pad * 0.6f + pl * 1.6f) * musicS;
+    return out;
 }
 
 }  // namespace ew

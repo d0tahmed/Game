@@ -15,7 +15,7 @@ int main(int argc,char**argv){
   for (const char* id : {"street16","v8_62","boxer20","diesel25","thumper450","v12_60"}) {
     const EngineSpec* s = findEngine(id); EngineLayout L = computeLayout(*s);
     Synth* sy = new Synth(); sy->init(sr);
-    EngineAudioConfig c; c.cyl=s->cylinders; c.banks=L.banks.size(); c.diesel=s->fuel==Fuel::Diesel; c.ohv=s->vt==Valvetrain::OHV; c.boostMax=s->boostBar; c.exhaustLen=s->exhaustLen; c.muffler=s->mufflerCut; c.bark=s->bark; c.redline=s->redline;
+    EngineAudioConfig c; c.cyl=s->cylinders; c.banks=L.banks.size(); c.diesel=s->fuel==Fuel::Diesel; c.ohv=s->vt==Valvetrain::OHV; c.boostMax=s->boostBar; c.exhaustLen=s->exhaustLen; c.muffler=s->mufflerCut; c.bark=s->bark; c.redline=s->redline; c.rumble = s->cylinders==8?1.f:(s->layout==Layout::Boxer?0.9f:0.25f);
     for(int i=0;i<c.cyl;i++){c.fireDeg[i]=L.cyl[i].fireDeg; c.bank[i]=L.cyl[i].bank; c.runnerDelay[i]=0.0006f + (s->unequalHeaders>0.5f ? (i%2)*0.0012f:0) + L.cyl[i].pos*0.0002f;}
     sy->configure(c);
     std::vector<float> out; std::vector<float> buf(512);
@@ -38,4 +38,8 @@ int main(int argc,char**argv){
   Synth* sy = new Synth(); sy->init(sr); std::vector<float> out, buf(512);
   for(int k=0;k<SFX_COUNT;k++){ sy->trigger((Sfx)k); double rms=0; float pk=0; for(int b=0;b<sr*0.9/256;b++){ sy->render(buf.data(),256); for(float x:buf){out.push_back(x); rms+=x*x; pk=std::max(pk,std::fabs(x));}} printf("sfx %2d peak %.3f rms %.4f\n",k,pk,std::sqrt(rms/(sr*0.9*2))); }
   wav("/tmp/claude-0/-home-user-Game/b1586ac7-a7f8-56a5-a4c4-9f699798e6c4/scratchpad/sfx.wav",out,sr);
+  { Synth* m = new Synth(); m->init(sr); m->setMusic(1.f); std::vector<float> o2, b2(512); double rms=0; float pk=0;
+    for (int b=0;b<sr*20/256;b++){ m->render(b2.data(),256); for(float x:b2){o2.push_back(x); rms+=x*x; pk=std::max(pk,std::fabs(x));} }
+    printf("music rms %.4f peak %.3f\n", std::sqrt(rms/o2.size()), pk);
+    wav("/tmp/claude-0/-home-user-Game/b1586ac7-a7f8-56a5-a4c4-9f699798e6c4/scratchpad/music.wav",o2,sr); }
 }

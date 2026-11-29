@@ -51,7 +51,7 @@ bool AudioOut::start(Synth* s) {
         return false;
     }
     s->init(AAudioStream_getSampleRate(stream));
-    AAudioStream_setBufferSizeInFrames(stream, AAudioStream_getFramesPerBurst(stream) * 2);
+    AAudioStream_setBufferSizeInFrames(stream, AAudioStream_getFramesPerBurst(stream) * 4);
     r = AAudioStream_requestStart(stream);
     if (r != AAUDIO_OK) EW_LOGE("AAudio start failed: %s", AAudio_convertResultToText(r));
     EW_LOGI("AAudio started: %d Hz, burst %d", AAudioStream_getSampleRate(stream), AAudioStream_getFramesPerBurst(stream));

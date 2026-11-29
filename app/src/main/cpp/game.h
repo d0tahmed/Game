@@ -119,7 +119,21 @@ private:
     vec3 camTarget{0, 0.05f, 0}, camTargetGoal{0, 0.05f, 0};
     float yaw = 0.62f, pitch = 0.36f, dist = 1.2f, yawGoal = 0.62f, pitchGoal = 0.36f, distGoal = 1.2f;
     float idleOrbit = 0;
-    float userTouchT = 0;
+    float userTouchT = 10.f;
+    // camera v2: safe-area framing, inertia, follow
+    float safeL = 0.1f, safeT = 0.1f, safeR = 0.08f, safeB = 0.2f;
+    vec3 engCenter{0, 0, 0}, focusCenter{0, 0, 0};
+    float engRadius = 0.3f, focusRadius = 0.3f;
+    bool camFollow = true;
+    float vYaw = 0, vPitch = 0, lastDragYaw = 0, lastDragPitch = 0, lastDragAge = 1.f;
+    float tanHalfV = 0.36f, tanHalfH = 0.6f;
+    int xrayFramedCyl = -2;
+    float musicLevel = 1.f;
+    void computeEngineBounds();
+    void computeBounds(bool installedOnly);
+    float frameDist(float radius) const;
+    void aimFrom(const vec3& dirWorld, float maxPitch);
+    void heroCamera(bool instant);
     CameraState camState;
     mat4 viewProj;
     // engine pose

@@ -39,6 +39,26 @@ watch the four strokes happen inside the cylinders.
   flame front and exhaust. It also shows the live P–V diagram and the chemistry of each stroke.
   Exhaust headers glow red-hot under load.
 
+## UI, camera & audio (v1.1)
+
+- **Camera**: safe-area-aware framing, so the engine is centred in the part of the screen that isn't
+  covered by the HUD. The projection is lens-shifted rather than letterboxed. Build mode frames the
+  parts actually on the stand; run mode uses a low hero angle. Orbit has fling inertia, and
+  selecting a part swings the camera round to the side it goes in from. X-ray frames the focused
+  cylinder, and the view button cycles 3/4, front, side, top and workbench.
+- **UI**: responsive scaling for short landscape phones, bundled Barlow / Russo One / Share Tech Mono
+  fonts (OFL), vector icon toolbar and glass panels.
+  - **Workshop**: a slim parts tray plus a **NEXT** button that fits the recommended part (hold it
+    to fit all). Torque and alignment panels slide in while the 3D view re-frames around them.
+  - **Garage**: split layout with a live 3D preview of the selected engine.
+  - **Dyno**: compact gauge cluster and a filled power/torque chart.
+- **Audio**:
+  - **Engine**: shaped blowdown pulses, header resonance, a lighter tailpipe comb, bass body and a
+    firing-order harmonic layer for the V8 and boxer burble. Banks are panned left/right and a
+    short Haas delay widens the sound.
+  - **Room and menus**: true-stereo garage reverb, and generative ambient music in the menus.
+  - **Output**: the AAudio buffer is larger to prevent crackles.
+
 ## Tech
 
 | Layer | Implementation |

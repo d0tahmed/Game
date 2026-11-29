@@ -30,8 +30,10 @@ int main(int argc, char** argv) {
     double t = 1.0;
     auto frames = [&](int k) { for (int i = 0; i < k; ++i) { t += 1.0 / 30; g->frame(t); auto ev = g->drainEvents(); if (getenv("EV")) for (auto& e : ev) fprintf(stderr, "EV %s\n", e.c_str()); } };
     if (mode == "build") g->command("load", "build|" + engine, 0);
+    else if (mode == "run") { g->command("showcase", engine, 0); }
     else g->command("showcase", engine, 0);
     frames(5);
+    if (getenv("SAFE")) g->command("safe", getenv("SAFE"), 0);
     if (mode == "xray") { g->command("xray", "", 1); g->command("slowmo", "", 0.05f); frames(60); }
     if (mode == "explode") { g->command("explode", "", 1); frames(60); }
     if (mode == "bench") { g->command("load", "build|" + engine, 0); frames(3); g->command("installAll", "", PK_PISTON); g->command("installAll","",PK_ROD); frames(40); g->command("camera","bench",0); frames(40); }

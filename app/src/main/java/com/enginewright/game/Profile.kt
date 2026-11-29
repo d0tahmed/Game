@@ -85,6 +85,7 @@ class Profile(ctx: Context) {
     var volume = 0.9f
     var imperial = false
     var autoFlip = true
+    var music = true
     var builds = 0
     var repairs = 0
     var tutorialSeen = false
@@ -106,6 +107,7 @@ class Profile(ctx: Context) {
             volume = o.optDouble("volume", 0.9).toFloat()
             imperial = o.optBoolean("imperial", false)
             autoFlip = o.optBoolean("autoFlip", true)
+            music = o.optBoolean("music", true)
             builds = o.optInt("builds", 0)
             repairs = o.optInt("repairs", 0)
             tutorialSeen = o.optBoolean("tutorialSeen", false)
@@ -124,7 +126,7 @@ class Profile(ctx: Context) {
     fun save() {
         val o = JSONObject()
             .put("money", money).put("rep", rep).put("tools", tools).put("quality", quality)
-            .put("volume", volume.toDouble()).put("imperial", imperial).put("autoFlip", autoFlip)
+            .put("volume", volume.toDouble()).put("imperial", imperial).put("autoFlip", autoFlip).put("music", music)
             .put("builds", builds).put("repairs", repairs).put("tutorialSeen", tutorialSeen).put("nextId", nextId)
         o.put("engines", JSONArray().apply { engines.forEach { put(it.toJson()) } })
         o.put("jobs", JSONArray().apply { jobs.forEach { put(it.toJson()) } })

@@ -26,6 +26,7 @@ struct EngineAudioConfig {
     float bark = 1.f;
     float redline = 6500.f;
     int banks = 1;
+    float rumble = 0.25f;  // firing unevenness (cross-plane V8, boxer, odd cylinder counts)
 };
 
 class Synth {
@@ -40,6 +41,8 @@ public:
     void setCylStrength(int i, float s) { if (i >= 0 && i < 16) cylStr[i].store(s); }
     void setMaster(float v) { master.store(v); }
     void setEngineMute(bool m) { engineMute.store(m); }
+    void setMusic(float v) { musicTarget.store(v); }
+    void setEngineGain(float v) { engineGain.store(v); }
 
 private:
     static constexpr int MAXV = 28;
@@ -99,7 +102,11 @@ private:
     float pipeBuf[2][2048] = {{0}};
     int pipeW[2] = {0, 0};
     float pipeLp[2] = {0, 0};
-    Biquad body1[2], body2[2], muff[2], dcb[2];
+    Biquad body1[2], body2[2], muff[2], dcb[2], combBp[2];
+    float ordPh1 = 0, ordPh05 = 0, ordPh2 = 0;
+    float cylVar[16] = {0};
+    float stereoBuf[64] = {0};
+    int stereoW = 0;
     Biquad intakeBp, clickBp, knockBp, dieselBp, rattleBp, turboBp, bovBp, starterLp, leakBp;
     float clickEnv = 0, knockEnv = 0, dieselEnv = 0, rattleEnv = 0, leakEnv = 0, thumpEnv = 0, bovEnv = 0, bovF = 0;
     float thumpPh = 0, whinePh = 0, turboPh = 0, starterPh = 0, knockPh = 0;
@@ -109,11 +116,19 @@ private:
     float bodyF = 0;
     // reverb
     float combL[4][2400], combR[4][2400];
-    int combLen[4], combIdx[4] = {0, 0, 0, 0};
+    int combLen[4], combLenR[4], combIdx[4] = {0, 0, 0, 0}, combIdxR[4] = {0, 0, 0, 0};
     float combLp[8] = {0};
     float apL[2][700], apR[2][700];
     int apLen[2], apIdx[2] = {0, 0};
     float brown = 0;
+    // generative ambient music
+    std::atomic<float> musicTarget{0.f}, engineGain{1.f};
+    float musicS = 0, engGainS = 1.f;
+    double musicT = 0;
+    int chord = 0;
+    float padPh[5][2][4] = {{{0}}};
+    float pluckPh = 0, pluckF = 440, pluckEnv = 0, nextPluck = 1.f, subPh = 0;
+    float renderMusic(float dt, float& send);
 };
 
 }  // namespace ew

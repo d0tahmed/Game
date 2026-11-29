@@ -17,6 +17,9 @@ import org.json.JSONObject
 /** Base class for full-screen UI layers drawn over the 3D view. */
 abstract class Screen(val act: MainActivity) {
     abstract val root: View
+    /** Ambient music level for this screen (0..1) and engine sound level. */
+    open val music = 0.6f
+    open val engineGain = 1f
     open fun onShow() {}
     open fun onHide() {}
     open fun onEvent(t: String, o: JSONObject) {}
@@ -50,6 +53,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        C.init(assets)
+        val dm = resources.displayMetrics
+        val wDp = maxOf(dm.widthPixels, dm.heightPixels) / dm.density
+        val hDp = minOf(dm.widthPixels, dm.heightPixels) / dm.density
+        UiScale.s = minOf(hDp / 420f, wDp / 860f).coerceIn(0.74f, 1.3f)
         Native.init()
         profile = Profile(this).also { it.load() }
         catalog = EngineInfo.parse(Native.catalog())
@@ -66,7 +74,7 @@ class MainActivity : Activity() {
         dialogLayer = FrameLayout(this)
         root.addView(dialogLayer, FrameLayout.LayoutParams(MATCH, MATCH))
         toastBox = vbox(Gravity.CENTER_HORIZONTAL)
-        root.addView(toastBox, flp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).also { it.topMargin = dp(56) })
+        root.addView(toastBox, flp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).also { it.topMargin = dp(50) })
         setContentView(root)
         hideSystemUi()
         applySettings()
@@ -80,6 +88,17 @@ class MainActivity : Activity() {
         game.cmd("quality", "", profile.quality.toFloat())
         game.cmd("autoflip", "", if (profile.autoFlip) 1f else 0f)
         game.renderScale = profile.renderScale()
+        screen?.let { applyAudioMix(it) }
+    }
+
+    fun applyAudioMix(s: Screen) {
+        game.cmd("music", "", if (profile.music) s.music else 0f)
+        game.cmd("engineGain", "", s.engineGain)
+    }
+
+    /** Tell the renderer which parts of the screen are covered by UI (fractions), so the engine is framed in the free area. */
+    fun setSafe(l: Float, t: Float, r: Float, b: Float) {
+        game.cmd("safe", "%.3f,%.3f,%.3f,%.3f".format(java.util.Locale.US, l, t, r, b))
     }
 
     private fun hideSystemUi() {
@@ -109,7 +128,9 @@ class MainActivity : Activity() {
         screen = s
         ui.addView(s.root, FrameLayout.LayoutParams(MATCH, MATCH))
         s.root.alpha = 0f
-        s.root.animate().alpha(1f).setDuration(220).start()
+        s.root.translationY = dpf(8)
+        s.root.animate().alpha(1f).translationY(0f).setDuration(240).start()
+        applyAudioMix(s)
         s.onShow()
     }
 
@@ -130,6 +151,7 @@ class MainActivity : Activity() {
                     "bad" -> C.BAD; "warn" -> C.WARN; "good" -> C.GOOD; else -> C.TEXT
                 })
                 "haptic" -> game.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                "torqueResult" -> if (o.optString("grade") == "perfect") game.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 "save" -> profile.session?.let { it.data = o.optString("data"); profile.save() }
             }
             screen?.onEvent(t, o)
@@ -140,10 +162,12 @@ class MainActivity : Activity() {
     fun cash() = game.cmd("ui", "", 1f)
 
     fun toast(text: String, color: Int = C.TEXT) {
-        val v = text(text, 13f, color, C.BODY_B).apply {
-            background = roundRect(0xEE12161C.toInt(), dpf(10), (color and 0x00FFFFFF) or 0x66000000, dp(1))
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            maxWidth = dp(460)
+        val v = text(text, 12.5f, color, C.BODY_B).apply {
+            background = roundRect(0xF0101419.toInt(), dpf(20), withAlpha(color, 0x70), dp(1))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            maxWidth = dp(480)
+            gravity = Gravity.CENTER
+            elevation = dpf(8)
         }
         toastBox.addView(v, lp(WRAP, WRAP).also { it.bottomMargin = dp(6) })
         while (toastBox.childCount > 3) toastBox.removeViewAt(0)

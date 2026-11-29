@@ -1,11 +1,14 @@
 #include "game.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
 #include "platform.h"
 
 namespace ew {
+
+static const float kWorkFrame = 0.7f, kHeroFrame = 0.7f;
 
 // ------------------------------------------------------------------ json helpers
 static std::string jstr(const std::string& s) {
@@ -138,7 +141,7 @@ void Game::applyMaterials() {
     M(M_CHROME, {0.95f, 0.95f, 0.97f}, 1.f, 0.07f, 0);
     M(M_PLASTIC, {0.03f, 0.03f, 0.035f}, 0.f, 0.5f, 3);
     M(M_EXHAUST, {0.38f, 0.32f, 0.28f}, 1.f, 0.5f, 1);
-    M(M_STAND, {0.6f, 0.05f, 0.03f}, 0.2f, 0.4f, 3);
+    M(M_STAND, {0.085f, 0.09f, 0.1f}, 0.75f, 0.34f, 3);
     M(M_FLOOR, {0.26f, 0.25f, 0.24f}, 0.f, 0.6f, 5);
     M(M_BENCH, {0.16f, 0.18f, 0.22f}, 0.6f, 0.42f, 3);
     M(M_MATT, {0.04f, 0.045f, 0.05f}, 0.f, 0.9f, 3);
@@ -164,6 +167,8 @@ void Game::configureAudio() {
     c.muffler = s.mufflerCut;
     c.bark = s.bark;
     c.redline = s.redline;
+    c.rumble = (s.layout == Layout::Boxer) ? 0.9f : (s.vt == Valvetrain::OHV && s.cylinders == 8) ? 1.f
+             : (s.cylinders == 3 || s.cylinders == 1) ? 0.7f : (s.cylinders >= 12 ? 0.1f : 0.25f);
     for (int i = 0; i < c.cyl && i < 16; ++i) {
         c.fireDeg[i] = L.cyl[i].fireDeg;
         c.bank[i] = L.cyl[i].bank;
@@ -221,7 +226,8 @@ void Game::loadSession(const std::string& id, Mode m, const std::string& faults,
     thetaVis = 0;
     if (glReady) { uploadMeshes(); }
     applyMaterials();
-    resetCamera(true);
+    computeEngineBounds();
+    if (m == Mode::Showcase) heroCamera(true); else resetCamera(true);
     int total = 0;
     for (const PartInst& p : plan->parts) if (!isVirtual(p.kind)) total++;
     const char* mn = m == Mode::Build ? "build" : m == Mode::Repair ? "repair" : m == Mode::Showcase ? "showcase" : "run";
@@ -396,63 +402,199 @@ void Game::computeHealth() {
 }
 
 // ------------------------------------------------------------------ camera
+void Game::computeEngineBounds() { computeBounds(false); }
+
+void Game::computeBounds(bool installedOnly) {
+    if (!plan) return;
+    float savedRoll = standRoll;
+    float savedCrank = assemblyCrank;
+    standRoll = 0;
+    assemblyCrank = 0;
+    Mode savedMode = mode;
+    if (mode == Mode::Run || mode == Mode::Showcase) mode = Mode::Build;
+    computeFrames();
+    vec3 mn(1e9f, 1e9f, 1e9f), mx(-1e9f, -1e9f, -1e9f);
+    for (size_t i = 0; i < plan->parts.size(); ++i) {
+        const PartInst& p = plan->parts[i];
+        if (p.mesh < 0) continue;
+        if (installedOnly && !p.installed) continue;
+        if (installedOnly && p.group >= 0 && groupAtBench(p.group)) continue;
+        const MeshData& md = plan->meshes[p.mesh];
+        mat4 w = parentFrame((int)i, false) * p.pose.matrix();
+        for (int k = 0; k < 8; ++k) {
+            vec3 c((k & 1) ? md.bmax.x : md.bmin.x, (k & 2) ? md.bmax.y : md.bmin.y, (k & 4) ? md.bmax.z : md.bmin.z);
+            vec3 wc = w.point(c);
+            mn = vmin(mn, wc);
+            mx = vmax(mx, wc);
+        }
+    }
+    mode = savedMode;
+    standRoll = savedRoll;
+    assemblyCrank = savedCrank;
+    vec3 ctr = (mn + mx) * 0.5f;
+    vec3 ext = (mx - mn) * 0.5f;
+    // weighted radius: long axis counts less (we frame mostly from 3/4 angles)
+    float rad = std::max(0.1f, std::sqrt(ext.x * ext.x * 0.8f + ext.y * ext.y + ext.z * ext.z * 0.8f));
+    if (installedOnly) {
+        // frame what is on the stand, but never zoom in so far that the engine jumps around
+        focusRadius = std::max(rad, engRadius * 0.62f);
+        focusCenter = lerp(engCenter, ctr, clampf(1.f - rad / engRadius, 0.f, 1.f) * 0.8f + 0.2f);
+        return;
+    }
+    engCenter = ctr;
+    engRadius = rad;
+    focusCenter = ctr;
+    focusRadius = rad;
+    if (std::getenv("EW_DEBUG")) EW_LOGI("bounds %s mn(%.2f %.2f %.2f) mx(%.2f %.2f %.2f) r=%.2f", engineId.c_str(), mn.x, mn.y, mn.z, mx.x, mx.y, mx.z, engRadius);
+}
+
+float Game::frameDist(float radius) const {
+    float th = std::min(tanHalfV * (1.f - safeT - safeB), tanHalfH * (1.f - safeL - safeR));
+    th = std::max(0.08f, th);
+    float s = std::sin(std::atan(th));
+    return radius / s;
+}
+
+void Game::aimFrom(const vec3& d, float maxPitch) {
+    vec3 n = normalize(d);
+    yawGoal = std::atan2(n.x, n.z);
+    pitchGoal = clampf(std::asin(clampf(n.y, -1.f, 1.f)), -0.05f, maxPitch);
+}
+
 void Game::resetCamera(bool instant) {
     if (!plan) return;
-    float s = plan->L.size;
-    camTargetGoal = {0, plan->L.deck * 0.45f, 0};
-    distGoal = std::max(0.6f, s * 4.3f);
-    yawGoal = 0.62f;
-    pitchGoal = 0.36f;
+    camFollow = true;
+    vYaw = vPitch = 0;
+    computeBounds(true);
+    camTargetGoal = root.point(focusCenter);
+    distGoal = frameDist(focusRadius) * kWorkFrame;
+    yawGoal = 0.72f;
+    pitchGoal = 0.22f;
+    if (instant) { camTarget = camTargetGoal; dist = distGoal; yaw = yawGoal; pitch = pitchGoal; }
+}
+
+void Game::heroCamera(bool instant) {
+    if (!plan) return;
+    camFollow = true;
+    camTargetGoal = root.point(engCenter);
+    distGoal = frameDist(engRadius) * kHeroFrame;
+    yawGoal = 0.95f;
+    pitchGoal = 0.14f;
     if (instant) { camTarget = camTargetGoal; dist = distGoal; yaw = yawGoal; pitch = pitchGoal; }
 }
 
 void Game::updateCamera(float dt) {
-    float k = 1.f - std::exp(-dt * 5.f);
-    camTarget = lerp(camTarget, camTargetGoal, k);
-    dist = lerpf(dist, distGoal, k);
-    float dy = wrapPi(yawGoal - yaw);
-    yaw += dy * (1.f - std::exp(-dt * 9.f));
-    pitch = lerpf(pitch, pitchGoal, 1.f - std::exp(-dt * 9.f));
-    if (mode == Mode::Showcase && userTouchT > 3.f) yawGoal += dt * 0.12f;
+    // inertia after a fling
+    if (userTouchT > 0.06f && (std::fabs(vYaw) > 0.001f || std::fabs(vPitch) > 0.001f)) {
+        yawGoal += vYaw * dt;
+        pitchGoal = clampf(pitchGoal + vPitch * dt, -0.12f, 1.3f);
+        float k = std::exp(-dt * 3.5f);
+        vYaw *= k;
+        vPitch *= k;
+    }
+    lastDragAge += dt;
+    bool runLike = mode == Mode::Run || mode == Mode::Showcase;
+    // x-ray: frame the focused cylinder from the side
+    if (runLike && xray && focusCyl >= 0 && focusCyl < (int)plan->L.cyl.size() && xrayFramedCyl != focusCyl) {
+        xrayFramedCyl = focusCyl;
+        const EngineLayout& L = plan->L;
+        const CylLayout& cy = L.cyl[focusCyl];
+        const BankLayout& bk = L.banks[cy.bank];
+        mat4 bf = root * bk.frame;
+        float s = plan->L.banks.size() > 1 ? (bk.betaDeg > 0 ? 1.f : -1.f) : 1.f;
+        camTargetGoal = bf.point({cy.x, L.deck - L.S * 0.4f, 0});
+        vec3 side = normalize(bf.dir({0, 0, s}));
+        vec3 dir = side * 1.f + vec3(0.35f, 0.42f, 0.f);
+        aimFrom(dir, 0.9f);
+        distGoal = std::max(0.28f, L.B * 5.2f + 0.12f);
+        camFollow = false;
+    }
+    if (!xray) xrayFramedCyl = -2;
+    if (camFollow) camTargetGoal = root.point(runLike ? engCenter : focusCenter);
+    if (mode == Mode::Showcase && userTouchT > 4.f) yawGoal += dt * 0.1f;
     userTouchT += dt;
+    float k = 1.f - std::exp(-dt * 4.5f);
+    camTarget = lerp(camTarget, camTargetGoal, k);
+    dist = lerpf(dist, distGoal, 1.f - std::exp(-dt * 5.f));
+    float dy = wrapPi(yawGoal - yaw);
+    yaw += dy * (1.f - std::exp(-dt * 10.f));
+    pitch = lerpf(pitch, pitchGoal, 1.f - std::exp(-dt * 10.f));
     vec3 dir(std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch));
     vec3 eye = camTarget + dir * dist;
-    if (eye.y < -0.8f) eye.y = -0.8f;
+    const float floorY = -0.86f;
+    if (eye.y < floorY + 0.06f) eye.y = floorY + 0.06f;
     camState.pos = eye;
     camState.view = lookAt(eye, camTarget, {0, 1, 0});
     float aspect = (float)width / std::max(1, height);
-    float fov = aspect < 1.2f ? 50.f * DEG : 38.f * DEG;
-    camState.proj = perspective(fov, aspect, 0.02f, 30.f);
+    float fovV = aspect < 1.3f ? 52.f * DEG : 40.f * DEG;
+    tanHalfV = std::tan(fovV * 0.5f);
+    tanHalfH = tanHalfV * aspect;
+    mat4 P = perspective(fovV, aspect, 0.02f, 30.f);
+    // lens shift: centre the subject inside the area not covered by the HUD
+    float cx = safeL - safeR, cy = safeB - safeT;
+    for (int c = 0; c < 4; ++c) {
+        P.at(0, c) += cx * P.at(3, c);
+        P.at(1, c) += cy * P.at(3, c);
+    }
+    camState.proj = P;
     viewProj = camState.proj * camState.view;
 }
 
 void Game::focusOn(const std::vector<int>& ids, bool zoom) {
     if (ids.empty() || !plan) return;
     vec3 mn(1e9f, 1e9f, 1e9f), mx(-1e9f, -1e9f, -1e9f);
+    vec3 dirSum(0, 0, 0);
     int cnt = 0;
+    bool bench = false;
     for (int i : ids) {
         const PartInst& p = plan->parts[i];
         vec3 c;
         float r = 0.03f;
         if (p.mesh >= 0) {
             const MeshData& md = plan->meshes[p.mesh];
+            PartInst& pm = plan->parts[i];
+            int8_t ad = pm.animDir;
+            float ex = explode;
+            pm.animDir = 0;
+            explode = 0;
             mat4 w = partWorld(i);
+            pm.animDir = ad;
+            explode = ex;
             c = w.point((md.bmin + md.bmax) * 0.5f);
             r = length(md.bmax - md.bmin) * 0.5f;
+            bool atBench = p.group >= 0 && groupAtBench(p.group);
+            bench |= atBench;
+            mat4 pf = parentFrame(i, atBench);
+            dirSum += normalize(pf.dir(p.installDir));
         } else {
             int g = -1;
             for (size_t k = 0; k < plan->groups.size(); ++k) if (plan->groups[k].transfer == i) g = (int)k;
-            c = g >= 0 ? groupBenchFrame(plan->groups[g]).translation() : vec3(0, 0, 0);
-            r = 0.15f;
+            c = root.point(engCenter);
+            r = engRadius * 0.7f;
+            (void)g;
         }
         mn = vmin(mn, c - vec3(r, r, r));
         mx = vmax(mx, c + vec3(r, r, r));
         cnt++;
     }
     if (!cnt) return;
+    camFollow = false;
     camTargetGoal = (mn + mx) * 0.5f;
     float rad = length(mx - mn) * 0.5f;
-    if (zoom) distGoal = clampf(rad * 2.6f + 0.2f, 0.32f, 3.2f);
+    if (zoom) {
+        float minR = bench ? 0.16f : engRadius * 0.42f;
+        distGoal = clampf(frameDist(std::max(rad, minR)), 0.3f, 4.f);
+    }
+    // swing round to the side the parts go in from, if we're looking from a poor angle
+    if (length(dirSum) > 0.3f) {
+        vec3 want = normalize(normalize(dirSum) + vec3(0, 0.55f, 0));
+        vec3 cur(std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch));
+        if (dot(want, cur) < 0.35f) {
+            vec3 blend = normalize(want * 0.75f + cur * 0.25f);
+            if (std::fabs(blend.y) > 0.92f) blend = normalize(vec3(cur.x, blend.y > 0 ? 0.9f : -0.2f, cur.z));
+            aimFrom(blend, 1.15f);
+        }
+    }
 }
 
 void Game::setStandRoll(float target) {
@@ -1179,6 +1321,10 @@ void Game::frame(double now) {
     updateCamera(dt);
     if (trayDirty) {
         trayDirty = false;
+        if (camFollow && (mode == Mode::Build || mode == Mode::Repair)) {
+            computeBounds(true);
+            distGoal = frameDist(focusRadius) * kWorkFrame;
+        }
         emitTray();
         emitHint();
         if ((mode == Mode::Build || mode == Mode::Repair) && engineComplete() && !completeEmitted) {
@@ -1513,27 +1659,58 @@ void Game::pick(float x, float y) {
 }
 
 void Game::touch(int type, float x, float y, float a, float b) {
-    userTouchT = 0;
     switch (type) {
-        case 0:  // orbit drag (dx, dy normalized by height)
-            yawGoal -= x * 3.2f;
-            pitchGoal = clampf(pitchGoal + y * 2.6f, -1.2f, 1.45f);
-            yaw = lerpf(yaw, yawGoal, 0.6f);
-            pitch = lerpf(pitch, pitchGoal, 0.6f);
+        case 0: {  // orbit drag (dx, dy normalized by height)
+            float dyaw = -x * 3.4f, dpitch = y * 2.6f;
+            yawGoal += dyaw;
+            pitchGoal = clampf(pitchGoal + dpitch, -0.12f, 1.3f);
+            yaw = lerpf(yaw, yaw + wrapPi(yawGoal - yaw), 0.65f);
+            pitch = lerpf(pitch, pitchGoal, 0.65f);
+            float age = std::max(1.f / 120.f, lastDragAge);
+            vYaw = dyaw / age;
+            vPitch = dpitch / age;
+            vYaw = clampf(vYaw, -9.f, 9.f);
+            vPitch = clampf(vPitch, -6.f, 6.f);
+            lastDragAge = 0;
+            userTouchT = 0;
             break;
+        }
         case 1:  // pinch scale
-            if (x > 0.01f) { distGoal = clampf(distGoal / x, 0.22f, 4.5f); dist = lerpf(dist, distGoal, 0.6f); }
+            if (x > 0.01f) {
+                float mn = plan ? engRadius * 0.55f : 0.22f, mxD = plan ? frameDist(engRadius) * 2.4f : 4.5f;
+                distGoal = clampf(distGoal / x, mn, mxD);
+                dist = lerpf(dist, distGoal, 0.6f);
+            }
+            userTouchT = 0;
+            vYaw = vPitch = 0;
             break;
         case 2: {  // pan
             vec3 fw = normalize(camTarget - camState.pos);
             vec3 rt = normalize(cross(fw, {0, 1, 0}));
             vec3 up = cross(rt, fw);
-            camTargetGoal = camTargetGoal - rt * (x * dist * 1.2f) + up * (y * dist * 1.2f);
+            camFollow = false;
+            camTargetGoal = camTargetGoal - rt * (x * dist * 1.1f) + up * (y * dist * 1.1f);
+            if (plan) {
+                vec3 c = root.point(engCenter);
+                vec3 d = camTargetGoal - c;
+                float lim = engRadius * 1.6f + 0.3f;
+                if (length(d) > lim) camTargetGoal = c + normalize(d) * lim;
+            }
             camTarget = lerp(camTarget, camTargetGoal, 0.6f);
+            userTouchT = 0;
+            vYaw = vPitch = 0;
             break;
         }
         case 3: pick(x, y); break;
-        case 4: resetCamera(false); break;
+        case 4: if (mode == Mode::Run || mode == Mode::Showcase) heroCamera(false); else resetCamera(false); break;
+        case 5:  // finger down: stop inertia
+            vYaw = vPitch = 0;
+            userTouchT = 0;
+            break;
+        case 6:  // finger up: keep fling only if the last drag was recent
+            if (lastDragAge > 0.08f) vYaw = vPitch = 0;
+            userTouchT = 0.07f;
+            break;
         default: break;
     }
     (void)a; (void)b;
@@ -1861,6 +2038,16 @@ void Game::command(const std::string& cmd, const std::string& arg, float v) {
     if (cmd == "quality") { R.setShadowSize(v < 0.5f ? 1024 : v < 1.5f ? 2048 : 2048); return; }
     if (cmd == "ui") { audio.trigger(v > 0.5f ? SFX_CASH : SFX_UI, 0.45f); return; }
     if (cmd == "sfx") { audio.trigger((Sfx)clampf(v, 0, SFX_COUNT - 1), 0.7f); return; }
+    if (cmd == "music") { audio.setMusic(clampf(v, 0.f, 1.f)); return; }
+    if (cmd == "safe") {
+        float l, tt, r, bb;
+        if (std::sscanf(arg.c_str(), "%f,%f,%f,%f", &l, &tt, &r, &bb) == 4) {
+            safeL = clampf(l, 0, 0.48f); safeT = clampf(tt, 0, 0.45f); safeR = clampf(r, 0, 0.45f); safeB = clampf(bb, 0, 0.45f);
+            if (plan && camFollow) distGoal = (mode == Mode::Run || mode == Mode::Showcase) ? frameDist(engRadius) * kHeroFrame : frameDist(focusRadius) * kWorkFrame;
+        }
+        return;
+    }
+    if (cmd == "engineGain") { audio.setEngineGain(clampf(v, 0.f, 1.5f)); return; }
     if (!plan) return;
     if (cmd == "select") { selKind = (int)v; selectKind((int)v); trayDirty = true; return; }
     if (cmd == "install") { if (removeMode) removeKind((int)v, false); else installKind((int)v, false); selKind = (int)v; return; }
@@ -1874,12 +2061,21 @@ void Game::command(const std::string& cmd, const std::string& arg, float v) {
     if (cmd == "autoflip") { autoFlip = v > 0.5f; return; }
     if (cmd == "focus") { resetCamera(false); return; }
     if (cmd == "camera") {
-        if (arg == "front") { yawGoal = PI * 0.5f; pitchGoal = 0.15f; }
-        else if (arg == "side") { yawGoal = 0.f; pitchGoal = 0.12f; }
-        else if (arg == "top") { pitchGoal = 1.35f; }
-        else if (arg == "bench") { camTargetGoal = plan->benchCenter + vec3(0, 0.1f, 0); distGoal = plan->benchLen * 1.2f; }
+        vYaw = vPitch = 0;
+        if (arg == "front") { camFollow = true; yawGoal = PI * 0.5f; pitchGoal = 0.12f; distGoal = frameDist(focusRadius) * kWorkFrame; }
+        else if (arg == "side") { camFollow = true; yawGoal = 0.f; pitchGoal = 0.1f; distGoal = frameDist(focusRadius) * kWorkFrame; }
+        else if (arg == "top") { camFollow = true; pitchGoal = 1.22f; distGoal = frameDist(focusRadius) * kWorkFrame; }
+        else if (arg == "iso") { resetCamera(false); }
+        else if (arg == "bench") {
+            camFollow = false;
+            camTargetGoal = plan->benchCenter + vec3(0, 0.1f, 0);
+            distGoal = frameDist(plan->benchLen * 0.5f);
+            vec3 d = normalize(cross(normalize(plan->benchAxis), {0, 1, 0}) * -1.f + vec3(0, 0.9f, 0));
+            aimFrom(d, 1.1f);
+        }
         return;
     }
+
     if (cmd == "lube") { lube = v > 0.5f; return; }
     if (cmd == "newParts") { newParts = v > 0.5f; return; }
     if (cmd == "ringAngle" && activeAlign >= 0) {
@@ -1945,7 +2141,7 @@ void Game::command(const std::string& cmd, const std::string& arg, float v) {
         sim.setup(plan->spec, plan->L);
         computeHealth();
         thetaVis = 0;
-        resetCamera(false);
+        heroCamera(false);
         emit("{\"t\":\"mode\",\"mode\":\"run\"}");
         return;
     }
@@ -1958,6 +2154,7 @@ void Game::command(const std::string& cmd, const std::string& arg, float v) {
         }
         mode = buildMode;
         xray = false;
+        resetCamera(false);
         emit(std::string("{\"t\":\"mode\",\"mode\":") + (buildMode == Mode::Repair ? "\"repair\"" : "\"build\"") + "}");
         trayDirty = true;
         return;

@@ -71,6 +71,7 @@ class GameView(ctx: Context, private val onEvents: (List<String>) -> Unit) : GLS
             MotionEvent.ACTION_DOWN -> {
                 lastX = e.x; lastY = e.y; downX = e.x; downY = e.y
                 downTime = e.eventTime; moved = false; multi = false
+                send(5, 0f, 0f)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (e.pointerCount >= 2) {
@@ -96,6 +97,7 @@ class GameView(ctx: Context, private val onEvents: (List<String>) -> Unit) : GLS
                 if (keep < e.pointerCount) { lastX = e.getX(keep); lastY = e.getY(keep) }
             }
             MotionEvent.ACTION_UP -> {
+                send(6, 0f, 0f)
                 if (!moved && !multi && e.eventTime - downTime < 350) {
                     if (e.eventTime - lastTap < 280) send(4, 0f, 0f)
                     else send(3, e.x / width.coerceAtLeast(1), e.y / h)
